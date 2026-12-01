@@ -1,0 +1,796 @@
+-- Familia 2k Hub | Delta Executor Mobile (Brookhaven RP)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+if PlayerGui:FindFirstChild("Familia2kHub") then
+	PlayerGui.Familia2kHub:Destroy()
+end
+
+-- Procura a imagem família2k.png / familia2k.png nos arquivos do executor
+local function getHubIcon()
+	local assetFn = (typeof(getcustomasset) == "function" and getcustomasset)
+		or (typeof(getsynasset) == "function" and getsynasset)
+
+	if not assetFn then
+		return "rbxassetid://0"
+	end
+
+	local candidates = {
+		"família2k.png",
+		"familia2k.png",
+		"Família2k.png",
+		"Familia2k.png",
+		"Arceus/família2k.png",
+		"Arceus/familia2k.png",
+		"ArceusX/família2k.png",
+		"ArceusX/familia2k.png",
+		"arceus/família2k.png",
+		"arceus/familia2k.png",
+		"workspace/família2k.png",
+		"workspace/familia2k.png",
+	}
+
+	if typeof(listfiles) == "function" then
+		pcall(function()
+			for _, folder in ipairs({ "", "Arceus", "ArceusX", "arceus", "workspace" }) do
+				local okList, files = pcall(listfiles, folder)
+				if okList and type(files) == "table" then
+					for _, filePath in ipairs(files) do
+						local lower = string.lower(tostring(filePath))
+						if string.find(lower, "familia2k", 1, true) or string.find(lower, "família2k", 1, true) then
+							table.insert(candidates, 1, filePath)
+						end
+					end
+				end
+			end
+		end)
+	end
+
+	for _, path in ipairs(candidates) do
+		local ok, asset = pcall(assetFn, path)
+		if ok and asset and asset ~= "" then
+			return asset
+		end
+	end
+
+	return "rbxassetid://0"
+end
+
+local IconAsset = getHubIcon()
+
+local function makeDraggable(guiObject)
+	local dragging = false
+	local dragInput, dragStart, startPos
+
+	guiObject.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = guiObject.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	guiObject.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			guiObject.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+-- ==========================================
+-- ESTADOS E FUNÇÕES
+-- ==========================================
+local State = {
+	AntPulo = false,
+	Otimizar = false,
+	MudarCorBola = false,
+	PuxarBall = false,
+	DesacelerarBola = false,
+	TirarTexturaBola = false,
+	Speed24 = false,
+	ChaoCinza = false,
+	CameraLivre = false,
+}
+
+local Connections = {}
+local SavedJumpPower = 50
+local SavedJumpHeight = 7.2
+local UseJumpHeight = false
+local SavedWalkSpeed = 16
+local OriginalLighting = {}
+local SavedPartColors = {}
+local SavedBallVisuals = {}
+local SkyTintEffect = nil
+local FreeCamPos = Vector3.zero
+local FreeCamYaw = 0
+local FreeCamPitch = 0
+local SavedCameraType = Enum.CameraType.Custom
+
+local MAX_MAGNET_DISTANCE = 22
+local MIN_MAGNET_DISTANCE = 3.5
+
+-- Cache leve de bolas para não travar no celular
+local CachedBalls = {}
+local LastBallScan = 0
+
+local function isBallPart(obj)
+	if not obj:IsA("BasePart") then
+		return false
+	end
+	local n = string.lower(obj.Name)
+	return string.find(n, "ball", 1, true)
+		or string.find(n, "bola", 1, true)
+		or string.find(n, "soccer", 1, true)
+		or string.find(n, "futebol", 1, true)
+end
+
+local function getCachedBalls()
+	local now = os.clock()
+	if now - LastBallScan >= 1.5 or #CachedBalls == 0 then
+		LastBallScan = now
+		local found = {}
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if isBallPart(obj) then
+				table.insert(found, obj)
+			end
+		end
+		CachedBalls = found
+	end
+	return CachedBalls
+end
+
+local function clearConn(name)
+	if Connections[name] then
+		Connections[name]:Disconnect()
+		Connections[name] = nil
+	end
+end
+
+-- 1. ANT PULO
+local function applyAntPulo(enabled)
+	State.AntPulo = enabled
+	clearConn("AntPulo")
+
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	if enabled then
+		if hum then
+			UseJumpHeight = hum.UseJumpHeight
+			SavedJumpPower = hum.JumpPower
+			SavedJumpHeight = hum.JumpHeight
+			hum.UseJumpHeight = false
+			hum.JumpPower = 0
+			hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)
+		end
+
+		Connections.AntPulo = RunService.Stepped:Connect(function()
+			local c = LocalPlayer.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if h then
+				h.UseJumpHeight = false
+				h.JumpPower = 0
+				if h:GetState() == Enum.HumanoidStateType.Jumping then
+					h:ChangeState(Enum.HumanoidStateType.Running)
+				end
+			end
+		end)
+	else
+		if hum then
+			hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+			hum.UseJumpHeight = UseJumpHeight
+			if UseJumpHeight then
+				hum.JumpHeight = SavedJumpHeight
+			else
+				hum.JumpPower = SavedJumpPower
+			end
+		end
+	end
+end
+
+-- 2. OTIMIZAR
+local function applyOtimizar(enabled)
+	State.Otimizar = enabled
+	if enabled then
+		OriginalLighting = {
+			GlobalShadows = Lighting.GlobalShadows,
+			Brightness = Lighting.Brightness,
+			EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+			EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+		}
+		Lighting.GlobalShadows = false
+		Lighting.EnvironmentDiffuseScale = 0
+		Lighting.EnvironmentSpecularScale = 0
+
+		pcall(function()
+			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+		end)
+
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("BasePart") then
+				obj.Material = Enum.Material.SmoothPlastic
+				obj.CastShadow = false
+			elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") then
+				obj.Enabled = false
+			elseif obj:IsA("Decal") or obj:IsA("Texture") then
+				obj.Transparency = 1
+			end
+		end
+	else
+		if OriginalLighting.GlobalShadows ~= nil then
+			Lighting.GlobalShadows = OriginalLighting.GlobalShadows
+		end
+		if OriginalLighting.Brightness then Lighting.Brightness = OriginalLighting.Brightness end
+		if OriginalLighting.EnvironmentDiffuseScale then Lighting.EnvironmentDiffuseScale = OriginalLighting.EnvironmentDiffuseScale end
+		if OriginalLighting.EnvironmentSpecularScale then Lighting.EnvironmentSpecularScale = OriginalLighting.EnvironmentSpecularScale end
+
+		pcall(function()
+			settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic
+		end)
+	end
+end
+
+-- 3. MUDAR COR DA BOLA (Preto e Cinza Claro)
+local ballGrayPalette = {
+	Color3.fromRGB(22, 22, 26),    -- Preto
+	Color3.fromRGB(195, 198, 204), -- Cinza claro
+}
+local colorIndex = 1
+
+local function applyMudarCorBola(enabled)
+	State.MudarCorBola = enabled
+	clearConn("MudarCorBola")
+
+	if enabled then
+		local function cycleColors()
+			colorIndex = (colorIndex % #ballGrayPalette) + 1
+			local chosenColor = ballGrayPalette[colorIndex]
+			for _, ball in ipairs(getCachedBalls()) do
+				if ball and ball.Parent then
+					pcall(function()
+						ball.Color = chosenColor
+					end)
+				end
+			end
+		end
+
+		cycleColors()
+		local elapsed = 0
+		Connections.MudarCorBola = RunService.Heartbeat:Connect(function(dt)
+			elapsed += dt
+			if elapsed >= 0.65 then
+				elapsed = 0
+				cycleColors()
+			end
+		end)
+	end
+end
+
+-- 4. PUXAR BALL (+~3% em relação à versão anterior, suave e sem travar)
+local function applyPuxarBall(enabled)
+	State.PuxarBall = enabled
+	clearConn("PuxarBall")
+
+	if enabled then
+		local elapsed = 0
+		Connections.PuxarBall = RunService.Heartbeat:Connect(function(dt)
+			elapsed += dt
+			if elapsed < 0.08 then
+				return
+			end
+			elapsed = 0
+
+			local char = LocalPlayer.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			if not root then return end
+
+			local softTarget = root.Position + (root.CFrame.LookVector * 5.5) + Vector3.new(0, -1.2, 0)
+
+			for _, ball in ipairs(getCachedBalls()) do
+				if ball and ball.Parent and not ball.Anchored then
+					local dist = (ball.Position - root.Position).Magnitude
+					if dist <= MAX_MAGNET_DISTANCE and dist >= MIN_MAGNET_DISTANCE then
+						local dir = (softTarget - ball.Position)
+						local gentleSteer = dir.Unit * math.clamp(dist * 0.4326, 1.545, 8.755)
+						local currentVel = ball.AssemblyLinearVelocity
+						ball.AssemblyLinearVelocity = currentVel:Lerp(gentleSteer, 0.1442)
+					end
+				end
+			end
+		end)
+	end
+end
+
+-- 5. DESACELERAR BOLA (Leve, disfarçado e sem travar)
+local function applyDesacelerarBola(enabled)
+	State.DesacelerarBola = enabled
+	clearConn("DesacelerarBola")
+
+	if enabled then
+		local elapsed = 0
+		Connections.DesacelerarBola = RunService.Heartbeat:Connect(function(dt)
+			elapsed += dt
+			if elapsed < 0.12 then
+				return
+			end
+			elapsed = 0
+
+			for _, ball in ipairs(getCachedBalls()) do
+				if ball and ball.Parent and not ball.Anchored then
+					local v = ball.AssemblyLinearVelocity
+					local av = ball.AssemblyAngularVelocity
+					if v.Magnitude > 1 then
+						ball.AssemblyLinearVelocity = v * 0.96
+					end
+					if av.Magnitude > 1 then
+						ball.AssemblyAngularVelocity = av * 0.96
+					end
+				end
+			end
+		end)
+	end
+end
+
+-- 6. TIRAR TEXTURA DA BOLA (Deixa a bola cinza clara e sem textura)
+local LIGHT_GRAY_BALL = Color3.fromRGB(195, 198, 204)
+
+local function applyTirarTexturaBola(enabled)
+	State.TirarTexturaBola = enabled
+	clearConn("TirarTexturaBola")
+
+	if enabled then
+		local function stripBallTextures()
+			for _, ball in ipairs(getCachedBalls()) do
+				if ball and ball.Parent then
+					if SavedBallVisuals[ball] == nil then
+						SavedBallVisuals[ball] = {
+							Color = ball.Color,
+							Material = ball.Material,
+							Decals = {},
+						}
+						for _, child in ipairs(ball:GetChildren()) do
+							if child:IsA("Decal") or child:IsA("Texture") then
+								SavedBallVisuals[ball].Decals[child] = child.Transparency
+							end
+						end
+					end
+
+					pcall(function()
+						ball.Material = Enum.Material.SmoothPlastic
+						ball.Color = LIGHT_GRAY_BALL
+						for _, child in ipairs(ball:GetChildren()) do
+							if child:IsA("Decal") or child:IsA("Texture") then
+								child.Transparency = 1
+							end
+						end
+					end)
+				end
+			end
+		end
+
+		stripBallTextures()
+		local elapsed = 0
+		Connections.TirarTexturaBola = RunService.Heartbeat:Connect(function(dt)
+			elapsed += dt
+			if elapsed < 0.5 then
+				return
+			end
+			elapsed = 0
+			stripBallTextures()
+		end)
+	else
+		for ball, data in pairs(SavedBallVisuals) do
+			if ball and ball.Parent then
+				pcall(function()
+					ball.Color = data.Color
+					ball.Material = data.Material
+					for decal, oldTrans in pairs(data.Decals) do
+						if decal and decal.Parent then
+							decal.Transparency = oldTrans
+						end
+					end
+				end)
+			end
+		end
+		table.clear(SavedBallVisuals)
+	end
+end
+
+-- 7. SPEED 24
+local function applySpeed24(enabled)
+	State.Speed24 = enabled
+	clearConn("Speed24")
+
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	if enabled then
+		if hum and hum.WalkSpeed ~= 24 then
+			SavedWalkSpeed = hum.WalkSpeed
+			hum.WalkSpeed = 24
+		end
+
+		Connections.Speed24 = RunService.Heartbeat:Connect(function()
+			local c = LocalPlayer.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if h and h.WalkSpeed ~= 24 then
+				h.WalkSpeed = 24
+			end
+		end)
+	else
+		if hum then
+			hum.WalkSpeed = (SavedWalkSpeed and SavedWalkSpeed ~= 24) and SavedWalkSpeed or 16
+		end
+	end
+end
+
+-- 8. CHÃO CINZA
+local function isGreenish(color)
+	local r, g, b = color.R, color.G, color.B
+	return (g > r + 0.06) and (g > b + 0.04) and (g > 0.14)
+end
+
+local function applyChaoCinza(enabled)
+	State.ChaoCinza = enabled
+
+	if enabled then
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("BasePart") and isGreenish(obj.Color) then
+				if SavedPartColors[obj] == nil then
+					SavedPartColors[obj] = obj.Color
+				end
+				local lum = math.clamp((obj.Color.R * 0.299) + (obj.Color.G * 0.587) + (obj.Color.B * 0.114), 0.18, 0.72)
+				obj.Color = Color3.new(lum, lum, lum)
+			end
+		end
+
+		if not SkyTintEffect or not SkyTintEffect.Parent then
+			SkyTintEffect = Instance.new("ColorCorrectionEffect")
+			SkyTintEffect.Name = "Familia2kGraySky"
+			SkyTintEffect.Parent = Lighting
+		end
+		SkyTintEffect.Saturation = -0.55
+		SkyTintEffect.TintColor = Color3.fromRGB(220, 232, 248)
+		SkyTintEffect.Contrast = -0.05
+	else
+		for part, oldColor in pairs(SavedPartColors) do
+			if part and part.Parent then
+				pcall(function()
+					part.Color = oldColor
+				end)
+			end
+		end
+		table.clear(SavedPartColors)
+
+		if SkyTintEffect then
+			SkyTintEffect:Destroy()
+			SkyTintEffect = nil
+		end
+	end
+end
+
+-- 9. CÂMERA LIVRE
+local function applyCameraLivre(enabled)
+	State.CameraLivre = enabled
+	clearConn("CameraLivre")
+
+	local cam = Workspace.CurrentCamera
+	if enabled then
+		SavedCameraType = cam.CameraType
+		cam.CameraType = Enum.CameraType.Scriptable
+		FreeCamPos = cam.CFrame.Position
+		local _, y, x = cam.CFrame:ToEulerAnglesYXZ()
+		FreeCamYaw = y
+		FreeCamPitch = x
+
+		Connections.CameraLivre = RunService.RenderStepped:Connect(function(dt)
+			local currentCam = Workspace.CurrentCamera
+			currentCam.CameraType = Enum.CameraType.Scriptable
+
+			local deltas = UserInputService:GetMouseDelta()
+			FreeCamYaw -= deltas.X * 0.004
+			FreeCamPitch = math.clamp(FreeCamPitch - deltas.Y * 0.004, math.rad(-85), math.rad(85))
+
+			local rotCF = CFrame.fromEulerAnglesYXZ(FreeCamPitch, FreeCamYaw, 0)
+			local moveDir = Vector3.zero
+
+			if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir += rotCF.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir -= rotCF.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir += rotCF.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir -= rotCF.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.E) or UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir += Vector3.new(0, 1, 0) end
+			if UserInputService:IsKeyDown(Enum.KeyCode.Q) then moveDir -= Vector3.new(0, 1, 0) end
+
+			local char = LocalPlayer.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.MoveDirection.Magnitude > 0.05 then
+				local md = hum.MoveDirection
+				moveDir += Vector3.new(md.X, 0, md.Z).Unit
+			end
+
+			local speed = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and 75 or 35
+			if moveDir.Magnitude > 0 then
+				FreeCamPos += moveDir.Unit * speed * dt
+			end
+
+			currentCam.CFrame = CFrame.new(FreeCamPos) * rotCF
+		end)
+	else
+		cam.CameraType = SavedCameraType
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			cam.CameraSubject = hum
+		end
+	end
+end
+
+LocalPlayer.CharacterAdded:Connect(function()
+	task.wait(0.5)
+	if State.AntPulo then applyAntPulo(true) end
+	if State.Speed24 then applySpeed24(true) end
+end)
+
+-- ==========================================
+-- INTERFACE VISUAL (FAMILIA 2K)
+-- ==========================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "Familia2kHub"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = PlayerGui
+
+local ToggleOpenBtn = Instance.new("ImageButton")
+ToggleOpenBtn.Name = "OpenHubButton"
+ToggleOpenBtn.Size = UDim2.new(0, 62, 0, 62)
+ToggleOpenBtn.Position = UDim2.new(0.03, 0, 0.2, 0)
+ToggleOpenBtn.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
+ToggleOpenBtn.BorderSizePixel = 0
+ToggleOpenBtn.Image = IconAsset
+ToggleOpenBtn.ScaleType = Enum.ScaleType.Crop
+ToggleOpenBtn.Parent = ScreenGui
+makeDraggable(ToggleOpenBtn)
+
+local openCorner = Instance.new("UICorner")
+openCorner.CornerRadius = UDim.new(0, 14)
+openCorner.Parent = ToggleOpenBtn
+
+local openStroke = Instance.new("UIStroke")
+openStroke.Color = Color3.fromRGB(220, 30, 30)
+openStroke.Thickness = 2
+openStroke.Parent = ToggleOpenBtn
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 440, 0, 285)
+MainFrame.Position = UDim2.new(0.5, -220, 0.5, -142)
+MainFrame.BackgroundColor3 = Color3.fromRGB(12, 12, 14)
+MainFrame.BorderSizePixel = 0
+MainFrame.Visible = true
+MainFrame.Parent = ScreenGui
+makeDraggable(MainFrame)
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 16)
+mainCorner.Parent = MainFrame
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(45, 45, 52)
+mainStroke.Thickness = 1.5
+mainStroke.Parent = MainFrame
+
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, 0, 0, 42)
+TopBar.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+TopBar.BorderSizePixel = 0
+TopBar.Parent = MainFrame
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 16)
+topCorner.Parent = TopBar
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(0.5, 0, 1, 0)
+TitleLabel.Position = UDim2.new(0.04, 0, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = "Familia 2k"
+TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = 18
+TitleLabel.Parent = TopBar
+
+local TabLabel = Instance.new("TextLabel")
+TabLabel.Size = UDim2.new(0.25, 0, 1, 0)
+TabLabel.Position = UDim2.new(0.38, 0, 0, 0)
+TabLabel.BackgroundTransparency = 1
+TabLabel.Text = "Jogador"
+TabLabel.TextColor3 = Color3.fromRGB(235, 45, 45)
+TabLabel.Font = Enum.Font.GothamSemibold
+TabLabel.TextSize = 14
+TabLabel.Parent = TopBar
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 30, 0, 30)
+CloseBtn.Position = UDim2.new(1, -38, 0.5, -15)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(210, 30, 30)
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 14
+CloseBtn.Parent = TopBar
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 8)
+closeCorner.Parent = CloseBtn
+
+ToggleOpenBtn.MouseButton1Click:Connect(function()
+	MainFrame.Visible = not MainFrame.Visible
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+	MainFrame.Visible = false
+end)
+
+local LeftPanel = Instance.new("Frame")
+LeftPanel.Size = UDim2.new(0.32, 0, 1, -50)
+LeftPanel.Position = UDim2.new(0.02, 0, 0, 46)
+LeftPanel.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+LeftPanel.BorderSizePixel = 0
+LeftPanel.Parent = MainFrame
+
+local leftCorner = Instance.new("UICorner")
+leftCorner.CornerRadius = UDim.new(0, 12)
+leftCorner.Parent = LeftPanel
+
+local AvatarBadge = Instance.new("Frame")
+AvatarBadge.Size = UDim2.new(0, 34, 0, 34)
+AvatarBadge.Position = UDim2.new(0, 10, 0, 12)
+AvatarBadge.BackgroundColor3 = Color3.fromRGB(220, 35, 35)
+AvatarBadge.Parent = LeftPanel
+
+local badgeCorner = Instance.new("UICorner")
+badgeCorner.CornerRadius = UDim.new(0, 8)
+badgeCorner.Parent = AvatarBadge
+
+local BadgeText = Instance.new("TextLabel")
+BadgeText.Size = UDim2.new(1, 0, 1, 0)
+BadgeText.BackgroundTransparency = 1
+BadgeText.Text = "2K"
+BadgeText.TextColor3 = Color3.fromRGB(255, 255, 255)
+BadgeText.Font = Enum.Font.GothamBold
+BadgeText.TextSize = 13
+BadgeText.Parent = AvatarBadge
+
+local PlayerNameLabel = Instance.new("TextLabel")
+PlayerNameLabel.Size = UDim2.new(1, -54, 0, 34)
+PlayerNameLabel.Position = UDim2.new(0, 50, 0, 12)
+PlayerNameLabel.BackgroundTransparency = 1
+PlayerNameLabel.Text = "Seu jogador"
+PlayerNameLabel.TextColor3 = Color3.fromRGB(240, 240, 245)
+PlayerNameLabel.TextXAlignment = Enum.TextXAlignment.Left
+PlayerNameLabel.Font = Enum.Font.GothamSemibold
+PlayerNameLabel.TextSize = 13
+PlayerNameLabel.Parent = LeftPanel
+
+local ScrollList = Instance.new("ScrollingFrame")
+ScrollList.Size = UDim2.new(0.62, 0, 1, -50)
+ScrollList.Position = UDim2.new(0.36, 0, 0, 46)
+ScrollList.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+ScrollList.BorderSizePixel = 0
+ScrollList.ScrollBarThickness = 3
+ScrollList.CanvasSize = UDim2.new(0, 0, 0, 0)
+ScrollList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+ScrollList.Parent = MainFrame
+
+local scrollCorner = Instance.new("UICorner")
+scrollCorner.CornerRadius = UDim.new(0, 12)
+scrollCorner.Parent = ScrollList
+
+local UIListLayout = Instance.new("UIListLayout")
+UIListLayout.Padding = UDim.new(0, 8)
+UIListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+UIListLayout.Parent = ScrollList
+
+local UIPadding = Instance.new("UIPadding")
+UIPadding.PaddingTop = UDim.new(0, 8)
+UIPadding.PaddingBottom = UDim.new(0, 8)
+UIPadding.PaddingLeft = UDim.new(0, 8)
+UIPadding.PaddingRight = UDim.new(0, 8)
+UIPadding.Parent = ScrollList
+
+local function createToggleRow(nameText, orderIndex, defaultOn, callback)
+	local active = defaultOn
+
+	local Row = Instance.new("Frame")
+	Row.Size = UDim2.new(1, 0, 0, 38)
+	Row.BackgroundColor3 = Color3.fromRGB(26, 26, 32)
+	Row.LayoutOrder = orderIndex
+	Row.Parent = ScrollList
+
+	local rowCorner = Instance.new("UICorner")
+	rowCorner.CornerRadius = UDim.new(0, 9)
+	rowCorner.Parent = Row
+
+	local Label = Instance.new("TextLabel")
+	Label.Size = UDim2.new(0.68, 0, 1, 0)
+	Label.Position = UDim2.new(0, 12, 0, 0)
+	Label.BackgroundTransparency = 1
+	Label.Text = nameText
+	Label.TextColor3 = Color3.fromRGB(245, 245, 248)
+	Label.TextXAlignment = Enum.TextXAlignment.Left
+	Label.Font = Enum.Font.GothamMedium
+	Label.TextSize = 13
+	Label.Parent = Row
+
+	local SwitchBg = Instance.new("TextButton")
+	SwitchBg.Size = UDim2.new(0, 44, 0, 22)
+	SwitchBg.Position = UDim2.new(1, -54, 0.5, -11)
+	SwitchBg.BackgroundColor3 = active and Color3.fromRGB(220, 35, 35) or Color3.fromRGB(58, 58, 66)
+	SwitchBg.Text = ""
+	SwitchBg.AutoButtonColor = false
+	SwitchBg.Parent = Row
+
+	local switchCorner = Instance.new("UICorner")
+	switchCorner.CornerRadius = UDim.new(1, 0)
+	switchCorner.Parent = SwitchBg
+
+	local Knob = Instance.new("Frame")
+	Knob.Size = UDim2.new(0, 18, 0, 18)
+	Knob.Position = active and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+	Knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	Knob.Parent = SwitchBg
+
+	local knobCorner = Instance.new("UICorner")
+	knobCorner.CornerRadius = UDim.new(1, 0)
+	knobCorner.Parent = Knob
+
+	local function refreshVisual()
+		SwitchBg.BackgroundColor3 = active and Color3.fromRGB(220, 35, 35) or Color3.fromRGB(58, 58, 66)
+		Knob.Position = active and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+	end
+
+	SwitchBg.MouseButton1Click:Connect(function()
+		active = not active
+		refreshVisual()
+		pcall(callback, active)
+	end)
+
+	if defaultOn then
+		pcall(callback, true)
+	end
+end
+
+createToggleRow("Ant Pulo", 1, true, applyAntPulo)
+createToggleRow("Otimizar", 2, true, applyOtimizar)
+createToggleRow("Mudar cor da bola", 3, false, applyMudarCorBola)
+createToggleRow("Puxar Ball", 4, false, applyPuxarBall)
+createToggleRow("Desacelerar bola", 5, false, applyDesacelerarBola)
+createToggleRow("tirar textura da bola", 6, false, applyTirarTexturaBola)
+createToggleRow("speed 24", 7, false, applySpeed24)
+createToggleRow("Chao cinza", 8, false, applyChaoCinza)
+createToggleRow("Câmera Livre", 9, false, applyCameraLivre)
